@@ -1,0 +1,41 @@
+{{define "results.html"}}
+{{if .Error}}
+  <div class="alert error">{{.Error}}</div>
+{{else}}
+  <div class="panel result-panel">
+    <div class="section-title">
+      <h2>Generated schedule</h2>
+      {{if .Result.Warnings}}<span class="status warning">{{len .Result.Warnings}} unassigned</span>{{else}}<span class="status ok">Complete</span>{{end}}
+    </div>
+
+    {{if .Result.Warnings}}
+      <div class="alert warning">
+        {{range .Result.Warnings}}<p>{{.}}</p>{{end}}
+      </div>
+    {{end}}
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Start</th>
+            <th>End</th>
+            <th>Doctor</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Result.Assignments}}
+            <tr>
+              <td>{{formatDate .Shift.Start}}</td>
+              <td>{{formatDate .Shift.End}}</td>
+              <td>{{if .Doctor}}{{.Doctor.Name}}{{else}}Unassigned{{end}}</td>
+              <td>{{if .Doctor}}Assigned{{else}}{{.Reason}}{{end}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{{end}}
+{{end}}

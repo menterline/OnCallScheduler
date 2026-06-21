@@ -1,0 +1,12 @@
+{{define "unavailability.html"}}
+<div class="range-row">
+  <label>
+    <span>From</span>
+    <input type="date" name="doctor_{{.DoctorID}}_unavailable_start">
+  </label>
+  <label>
+    <span>To</span>
+    <input type="date" name="doctor_{{.DoctorID}}_unavailable_end">
+  </label>
+</div>
+{{end}}

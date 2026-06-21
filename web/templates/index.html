@@ -1,0 +1,59 @@
+{{define "index.html"}}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>On-Call Scheduler</title>
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">On-call coverage</p>
+          <h1>Scheduler</h1>
+        </div>
+      </header>
+
+      <form hx-post="/schedule" hx-target="#results" hx-swap="innerHTML" class="scheduler-form">
+        <section class="panel schedule-panel" aria-labelledby="schedule-settings">
+          <h2 id="schedule-settings">Schedule settings</h2>
+          <div class="field-grid">
+            <label>
+              <span>Start date</span>
+              <input type="date" name="schedule_start" value="{{.Today}}" required>
+            </label>
+            <label>
+              <span>End date</span>
+              <input type="date" name="schedule_end" value="{{.DefaultEnd}}" required>
+            </label>
+            <label>
+              <span>Days per shift</span>
+              <input type="number" name="shift_length_days" min="1" value="{{.DefaultShiftDays}}" required>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="doctor-list">
+          <div class="section-title">
+            <h2 id="doctor-list">Doctors</h2>
+            <button type="button" class="secondary" hx-post="/doctors/new" hx-target="#doctors" hx-swap="beforeend">Add doctor</button>
+          </div>
+
+          <div id="doctors" class="doctor-list">
+            {{template "doctor.html" dictDoctor .InitialDoctorID}}
+          </div>
+        </section>
+
+        <div class="actions">
+          <button type="submit" class="primary">Generate schedule</button>
+        </div>
+      </form>
+
+      <section id="results" class="results" aria-live="polite"></section>
+    </main>
+  </body>
+</html>
+{{end}}

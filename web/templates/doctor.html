@@ -1,0 +1,21 @@
+{{define "doctor.html"}}
+<article class="doctor-block">
+  <input type="hidden" name="doctor_ids" value="{{.ID}}">
+  <div class="doctor-header">
+    <label>
+      <span>Doctor name</span>
+      <input type="text" name="doctor_{{.ID}}_name" placeholder="Dr. Rivera" required>
+    </label>
+  </div>
+
+  <div class="unavailable-group">
+    <div class="section-title compact">
+      <h3>Unavailable dates</h3>
+      <button type="button" class="secondary small" hx-post="/doctors/{{.ID}}/unavailability/new" hx-target="#doctor-{{.ID}}-unavailable" hx-swap="beforeend">Add range</button>
+    </div>
+    <div id="doctor-{{.ID}}-unavailable" class="unavailable-list">
+      {{template "unavailability.html" dictUnavailable .ID}}
+    </div>
+  </div>
+</article>
+{{end}}
