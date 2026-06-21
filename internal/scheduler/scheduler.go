@@ -3,7 +3,6 @@ package scheduler
 import (
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/url"
 	"sort"
 	"strconv"
@@ -11,19 +10,23 @@ import (
 	"time"
 )
 
+// DateLayout is the canonical date format used by HTML date inputs and schedule output.
 const DateLayout = "2006-01-02"
 
+// DateRange represents an inclusive range of calendar dates.
 type DateRange struct {
 	Start time.Time
 	End   time.Time
 }
 
+// Doctor is a schedulable clinician and the dates they cannot cover.
 type Doctor struct {
 	ID          int
 	Name        string
 	Unavailable []DateRange
 }
 
+// Request contains the complete input needed to generate a sequential schedule.
 type Request struct {
 	StartDate       time.Time
 	EndDate         time.Time
@@ -31,30 +34,37 @@ type Request struct {
 	Doctors         []Doctor
 }
 
+// Shift is one inclusive on-call block in the generated schedule.
 type Shift struct {
 	Start time.Time
 	End   time.Time
 }
 
+// Assignment pairs a shift with a doctor, or records why the shift was left open.
 type Assignment struct {
 	Shift  Shift
 	Doctor *Doctor
 	Reason string
 }
 
+// Result is the complete generated schedule plus user-facing warnings.
 type Result struct {
 	Assignments []Assignment
 	Warnings    []string
 }
 
+// ParseDate parses a date in the same YYYY-MM-DD format emitted by native date inputs.
 func ParseDate(value string) (time.Time, error) {
 	return time.ParseInLocation(DateLayout, value, time.Local)
 }
 
+// RangesOverlap reports whether two inclusive date ranges share at least one date.
 func RangesOverlap(a, b DateRange) bool {
 	return !a.End.Before(b.Start) && !b.End.Before(a.Start)
 }
 
+// BuildShifts splits an inclusive schedule window into back-to-back shifts.
+// The final shift is shortened when the requested date range is not evenly divisible.
 func BuildShifts(start, end time.Time, shiftLengthDays int) ([]Shift, error) {
 	if start.IsZero() || end.IsZero() {
 		return nil, errors.New("schedule start and end dates are required")
@@ -78,6 +88,9 @@ func BuildShifts(start, end time.Time, shiftLengthDays int) ([]Shift, error) {
 	return shifts, nil
 }
 
+// Generate builds the best schedule it can while treating unavailability as a hard constraint.
+// It tries balanced assignments first, then backtracks into alternate choices when a path cannot
+// complete. Impossible shifts remain open with warnings instead of violating availability.
 func Generate(req Request) (Result, error) {
 	if len(req.Doctors) == 0 {
 		return Result{}, errors.New("add at least one doctor")
@@ -88,25 +101,10 @@ func Generate(req Request) (Result, error) {
 		return Result{}, err
 	}
 
-	best := assignDeterministic(shifts, req.Doctors)
-	if isComplete(best) {
-		return best, nil
-	}
-
-	random := rand.New(rand.NewSource(42))
-	for i := 0; i < 200; i++ {
-		candidate := assignWithRandomTies(shifts, req.Doctors, random)
-		if unassignedCount(candidate) < unassignedCount(best) {
-			best = candidate
-		}
-		if isComplete(best) {
-			return best, nil
-		}
-	}
-
-	return best, nil
+	return assignWithBacktracking(shifts, req.Doctors), nil
 }
 
+// ParseForm converts the HTMX schedule form into a scheduler request.
 func ParseForm(values url.Values) (Request, error) {
 	start, err := ParseDate(values.Get("schedule_start"))
 	if err != nil {
@@ -135,68 +133,128 @@ func ParseForm(values url.Values) (Request, error) {
 	}, nil
 }
 
-func assignDeterministic(shifts []Shift, doctors []Doctor) Result {
-	counts := make(map[int]int)
-	assignments := make([]Assignment, 0, len(shifts))
-	var warnings []string
-
-	for _, shift := range shifts {
-		candidates := availableDoctors(shift, doctors)
-		if len(candidates) == 0 {
-			reason := "No available doctor for this shift."
-			assignments = append(assignments, Assignment{Shift: shift, Reason: reason})
-			warnings = append(warnings, fmt.Sprintf("%s to %s is unassigned.", FormatDate(shift.Start), FormatDate(shift.End)))
-			continue
-		}
-
-		sort.SliceStable(candidates, func(i, j int) bool {
-			left := doctorScore(candidates[i], counts)
-			right := doctorScore(candidates[j], counts)
-			if left != right {
-				return left < right
-			}
-			return strings.ToLower(candidates[i].Name) < strings.ToLower(candidates[j].Name)
-		})
-
-		chosen := candidates[0]
-		counts[chosen.ID]++
-		assignments = append(assignments, Assignment{Shift: shift, Doctor: &chosen})
+func assignWithBacktracking(shifts []Shift, doctors []Doctor) Result {
+	search := backtrackingSearch{
+		shifts:      shifts,
+		doctors:     doctors,
+		assignments: make([]Assignment, len(shifts)),
+		counts:      make(map[int]int),
+		bestScore:   scheduleScore{unassigned: len(shifts) + 1, spread: len(shifts) + 1, maxShifts: len(shifts) + 1},
 	}
-
-	return Result{Assignments: assignments, Warnings: warnings}
+	search.run(0, 0)
+	return resultWithWarnings(search.best)
 }
 
-func assignWithRandomTies(shifts []Shift, doctors []Doctor, random *rand.Rand) Result {
-	counts := make(map[int]int)
-	assignments := make([]Assignment, 0, len(shifts))
-	var warnings []string
+type backtrackingSearch struct {
+	shifts      []Shift
+	doctors     []Doctor
+	assignments []Assignment
+	counts      map[int]int
+	best        []Assignment
+	bestScore   scheduleScore
+}
 
-	for _, shift := range shifts {
-		candidates := availableDoctors(shift, doctors)
-		if len(candidates) == 0 {
-			reason := "No available doctor for this shift."
-			assignments = append(assignments, Assignment{Shift: shift, Reason: reason})
-			warnings = append(warnings, fmt.Sprintf("%s to %s is unassigned.", FormatDate(shift.Start), FormatDate(shift.End)))
-			continue
+type scheduleScore struct {
+	unassigned int
+	spread     int
+	maxShifts  int
+}
+
+func (s *backtrackingSearch) run(index int, unassigned int) bool {
+	if unassigned > s.bestScore.unassigned {
+		return false
+	}
+	if index == len(s.shifts) {
+		score := scoreSchedule(s.assignments, s.doctors)
+		if score.betterThan(s.bestScore) {
+			s.bestScore = score
+			s.best = cloneAssignments(s.assignments)
 		}
-
-		bestScore := doctorScore(candidates[0], counts)
-		tied := []Doctor{candidates[0]}
-		for _, candidate := range candidates[1:] {
-			score := doctorScore(candidate, counts)
-			if score < bestScore {
-				bestScore = score
-				tied = []Doctor{candidate}
-			} else if score == bestScore {
-				tied = append(tied, candidate)
-			}
-		}
-
-		chosen := tied[random.Intn(len(tied))]
-		counts[chosen.ID]++
-		assignments = append(assignments, Assignment{Shift: shift, Doctor: &chosen})
+		return score.unassigned == 0
 	}
 
+	shift := s.shifts[index]
+	candidates := availableDoctors(shift, s.doctors)
+	if len(candidates) == 0 {
+		s.assignments[index] = Assignment{Shift: shift, Reason: "No available doctor for this shift."}
+		return s.run(index+1, unassigned+1)
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left := doctorScore(candidates[i], s.counts)
+		right := doctorScore(candidates[j], s.counts)
+		if left != right {
+			return left < right
+		}
+		return strings.ToLower(candidates[i].Name) < strings.ToLower(candidates[j].Name)
+	})
+
+	for _, candidate := range candidates {
+		chosen := candidate
+		s.assignments[index] = Assignment{Shift: shift, Doctor: &chosen}
+		s.counts[chosen.ID]++
+		if s.run(index+1, unassigned) {
+			return true
+		}
+		s.counts[chosen.ID]--
+	}
+
+	return false
+}
+
+func scoreSchedule(assignments []Assignment, doctors []Doctor) scheduleScore {
+	counts := make(map[int]int)
+	unassigned := 0
+	for _, assignment := range assignments {
+		if assignment.Doctor == nil {
+			unassigned++
+			continue
+		}
+		counts[assignment.Doctor.ID]++
+	}
+
+	minShifts := 0
+	maxShifts := 0
+	for i, doctor := range doctors {
+		count := counts[doctor.ID]
+		if i == 0 || count < minShifts {
+			minShifts = count
+		}
+		if count > maxShifts {
+			maxShifts = count
+		}
+	}
+
+	return scheduleScore{
+		unassigned: unassigned,
+		spread:     maxShifts - minShifts,
+		maxShifts:  maxShifts,
+	}
+}
+
+func (s scheduleScore) betterThan(other scheduleScore) bool {
+	if s.unassigned != other.unassigned {
+		return s.unassigned < other.unassigned
+	}
+	if s.spread != other.spread {
+		return s.spread < other.spread
+	}
+	return s.maxShifts < other.maxShifts
+}
+
+func cloneAssignments(assignments []Assignment) []Assignment {
+	clone := make([]Assignment, len(assignments))
+	copy(clone, assignments)
+	return clone
+}
+
+func resultWithWarnings(assignments []Assignment) Result {
+	var warnings []string
+	for _, assignment := range assignments {
+		if assignment.Doctor == nil {
+			warnings = append(warnings, fmt.Sprintf("%s to %s is unassigned.", FormatDate(assignment.Shift.Start), FormatDate(assignment.Shift.End)))
+		}
+	}
 	return Result{Assignments: assignments, Warnings: warnings}
 }
 
@@ -304,6 +362,7 @@ func parseUnavailableRanges(values url.Values, doctorID int) ([]DateRange, error
 	return ranges, nil
 }
 
+// FormatDate formats a date for display and tests using the scheduler's canonical date layout.
 func FormatDate(t time.Time) string {
 	return t.Format(DateLayout)
 }
